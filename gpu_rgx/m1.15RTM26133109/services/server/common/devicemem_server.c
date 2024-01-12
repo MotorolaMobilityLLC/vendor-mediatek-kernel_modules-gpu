@@ -332,8 +332,6 @@ void DevmemIntReservationRelease(DEVMEMINT_RESERVATION *psDevmemReservation)
 	}
 
 	OSLockRelease(psDevmemReservation->hLock);
-exit_noderef:
-	return;
 }
 
 /*************************************************************************/ /*!
@@ -847,7 +845,6 @@ DevmemIntMapPMR(DEVMEMINT_HEAP *psDevmemHeap,
                 DEVMEMINT_MAPPING **ppsMappingPtr)
 {
 	PVRSRV_ERROR eError;
-	DEVMEMINT_MAPPING *psMapping;
 	/* number of pages (device pages) that allocation spans */
 	IMG_UINT32 ui32NumDevPages;
 	/* device virtual address of start of allocation */
@@ -980,12 +977,7 @@ ErrorUnlockPhysAddr:
 		PVRSRV_ERROR eError1 = PVRSRV_OK;
 		eError1 = PMRUnlockSysPhysAddresses(psPMR);
 		PVR_LOG_IF_ERROR(eError1, "PMRUnlockSysPhysAddresses");
-
-		*ppsMappingPtr = NULL;
 	}
-
-ErrorFreeMapping:
-	OSFreeMem(psMapping);
 
 ErrorUnreference:
 	/* if fails there's not much to do (the function will print an error) */
@@ -1193,7 +1185,6 @@ DevmemIntHeapGetBaseAddr(DEVMEMINT_HEAP *psDevmemHeap)
 
 	return psDevmemHeap->sBaseAddr;
 }
-
 PVRSRV_ERROR
 DevmemIntChangeSparse(DEVMEMINT_HEAP *psDevmemHeap,
                       PMR *psPMR,
@@ -1344,7 +1335,6 @@ DevmemIntChangeSparse(DEVMEMINT_HEAP *psDevmemHeap,
 						__func__));
 				goto e1;
 			}
-		}
 
 		/* Currently only used for debug */
 		if (SPARSE_REMAP_MEM == (uiSparseFlags & SPARSE_REMAP_MEM))
