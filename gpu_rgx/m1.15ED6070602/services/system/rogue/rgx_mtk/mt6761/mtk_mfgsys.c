@@ -2,15 +2,12 @@
 /*
  * Copyright (C) 2019 MediaTek Inc.
  */
-
 #include <linux/module.h>
 #include <linux/sched.h>
 #include "mtk_mfgsys.h"
-#ifndef MTK_BRINGUP
-#include <mtk_gpufreq.h>
-#endif
-
-#include <mtk_boot.h>
+#include <gpufreq_v2.h>
+#include <gpufreq_mt6761.h>
+//#include <mtk_boot.h>
 #include "rgxdevice.h"
 #include "osfunc.h"
 #include "pvrsrv.h"
@@ -20,41 +17,30 @@
 #include "rgxinit.h"
 #include "pvr_dvfs.h"
 #include "pvr_notifier.h"
-
 #include "ged_dvfs.h"
 #include "ged_log.h"
 #include "ged_base.h"
-
 #include <linux/platform_device.h>
 #include <linux/clk.h>
-
 #include <linux/io.h>
 #include <linux/of.h>
 #include <linux/of_address.h>
-
-
-#define mt_gpufreq_get_frequency_by_level mt_gpufreq_get_freq_by_idx
-
+#define mt_gpufreq_get_frequency_by_level  gpufreq_get_freq_by_idx
 /* MTK: disable 6795 DVFS temporarily, fix and remove me */
-
 #ifdef CONFIG_MTK_HIBERNATION
 #include "sysconfig.h"
 #include <mach/mtk_hibernate_dpm.h>
 #include <mach/mt_irq.h>
 #include <mach/irqs.h>
 #endif
-
 // #include <trace/events/mtk_events.h>
 #include <mtk_gpu_utility.h>
 #include "mtk_mfg_counter.h"
-
 #define mfg_readl(addr) readl(addr)
 #define mfg_writel(val, addr) \
 	do { writel(val, addr); wmb(); } while (0) /* sync_write */
-
 void __iomem *topck_base;
 #define TOPCK_CLK2 (topck_base + 0x0120)
-
 #ifndef MTK_BRINGUP
 #define MTK_GPU_DVFS					1
 #endif
@@ -72,7 +58,6 @@ static POS_LOCK ghDVFSTimerLock;
 static POS_LOCK ghDVFSLock;
 
 static IMG_CPU_PHYADDR gsRegsPBase;
-
 
 static void *g_pvRegsKM;
 #ifdef MTK_CAL_POWER_INDEX
@@ -102,13 +87,13 @@ static IMG_UINT32 gpu_pre_loading;
 static IMG_UINT32 gpu_loading;
 static IMG_UINT32 gpu_block;
 static IMG_UINT32 gpu_idle;
+static struct GpuUtilization_Ex g_Util_Ex;
 static IMG_UINT32 gpu_freq;
 
 static IMG_BOOL g_bDeviceInit = IMG_FALSE;
 
 static IMG_BOOL g_bUnsync = IMG_FALSE;
 static IMG_UINT32 g_ui32_unsync_freq_id;
-
 
 struct clk *mfg_clk_top;
 struct clk *mfg_clk_off;
@@ -141,12 +126,10 @@ static PVRSRV_DEVICE_NODE *MTKGetRGXDevNode(void)
 {
 	PVRSRV_DATA *psPVRSRVData = PVRSRVGetPVRSRVData();
 	IMG_UINT32 i;
-
 	if (psPVRSRVData) {
 		for (i = 0; i < psPVRSRVData->ui32RegisteredDevices; i++) {
 			PVRSRV_DEVICE_NODE *psDeviceNode =
 			&psPVRSRVData->psDeviceNodeList[i];
-
 			if (psDeviceNode && psDeviceNode->psDevConfig)
 				return psDeviceNode;
 		}
@@ -161,11 +144,9 @@ static IMG_UINT32 MTKGetRGXDevIdx(void)
 	if (ms_ui32RGXDevIdx == MTK_RGX_DEVICE_INDEX_INVALID) {
 		PVRSRV_DATA *psPVRSRVData = PVRSRVGetPVRSRVData();
 		IMG_UINT32 i;
-
 		for (i = 0; i < psPVRSRVData->ui32RegisteredDevices; i++) {
 			PVRSRV_DEVICE_NODE *psDeviceNode =
 			&psPVRSRVData->psDeviceNodeList[i];
-
 			if (psDeviceNode && psDeviceNode->psDevConfig) {
 				ms_ui32RGXDevIdx = i;
 				break;
@@ -175,17 +156,14 @@ static IMG_UINT32 MTKGetRGXDevIdx(void)
 	return ms_ui32RGXDevIdx;
 }
 
-
 /* extern void ged_log_trace_counter(char *name, int count); */
 static void MTKWriteBackFreqToRGX(PVRSRV_DEVICE_NODE *psDevNode,
 		IMG_UINT32 ui32NewFreq)
 {
 	RGX_DATA *psRGXData = (RGX_DATA *)psDevNode->psDevConfig->hDevData;
-
 	/* kHz to Hz write to RGX as the same unit */
 	psRGXData->psRGXTimingInfo->ui32CoreClockSpeed = ui32NewFreq * 1000;
 }
-
 
 #ifndef MTK_BRINGUP
 #define MTKCLK_prepare_enable(clk) \
@@ -195,13 +173,11 @@ static void MTKWriteBackFreqToRGX(PVRSRV_DEVICE_NODE *psDevNode,
 				pr_debug("PVR_K: clk_prepare_enable " \
 					"failed when enabling " #clk); } \
 	} while (0)
-
 #define MTKCLK_disable_unprepare(clk) \
 	do { \
 		if (clk) \
 			clk_disable_unprepare(clk); \
 	} while (0)
-
 #define MTKCLK_set_parent(clkC, clkP) \
 	do { \
 		if (clkC && clkP) { \
@@ -211,9 +187,7 @@ static void MTKWriteBackFreqToRGX(PVRSRV_DEVICE_NODE *psDevNode,
 	} while (0)
 #else
 #define MTKCLK_prepare_enable(clk)
-
 #define MTKCLK_disable_unprepare(clk)
-
 #define MTKCLK_set_parent(clkC, clkP)
 #endif
 
@@ -256,22 +230,12 @@ static void MTKDisableMfgMtcmos0(void)
 #endif
 }
 
-
 static void MTKEnableMfgClock(IMG_BOOL bForce)
 {
 #ifdef MTK_GPU_DVFS
 	ged_log_buf_print2(_mtk_ged_log, GED_LOG_ATTR_TIME, "BUCK_ON");
-	mt_gpufreq_voltage_enable_set(BUCK_ON);
+	gpufreq_power_control(POWER_ON);
 #endif
-
-#ifdef MTCMOS_CONTROL
-#ifndef MTK_USE_HW_APM
-	mt_gpufreq_enable_MTCMOS(false);
-#else
-	mt_gpufreq_enable_MTCMOS(true);
-#endif
-#endif
-
 	if (gpu_debug_enable)
 		PVR_DPF((PVR_DBG_ERROR, "MTKEnableMfgClock"));
 
@@ -284,27 +248,15 @@ static void MTKEnableMfgClock(IMG_BOOL bForce)
 static void MTKDisableMfgClock(IMG_BOOL bForce)
 {
 	int buck_state;
-
 	mtk_notify_gpu_power_change(0);
 	ged_dvfs_gpu_clock_switch_notify(0);
-
-#ifdef MTCMOS_CONTROL
-#ifndef MTK_USE_HW_APM
-	mt_gpufreq_disable_MTCMOS(false);
-#else
-	mt_gpufreq_disable_MTCMOS(true);
-#endif
-#endif
-
 #ifdef MTK_GPU_DVFS
-	buck_state = mt_gpufreq_voltage_enable_set(BUCK_OFF);
+	buck_state = gpufreq_power_control(POWER_OFF);
 #endif
 	ged_log_buf_print2(_mtk_ged_log, GED_LOG_ATTR_TIME, "BUCK_OFF");
-
 	if (gpu_debug_enable)
 		PVR_DPF((PVR_DBG_ERROR, "MTKDisableMfgClock"));
 }
-
 #if defined(MTK_USE_HW_APM)
 static int MTKInitHWAPM(void)
 {
@@ -327,45 +279,33 @@ static int MTKInitHWAPM(void)
 	mfg_writel(0x00d000d0, (g_pvRegsKM + 0x520));
 	mfg_writel(0x00d000d0, (g_pvRegsKM + 0x524));
 	mfg_writel(0x00d00000, (g_pvRegsKM + 0x528));
-
 	mfg_writel(0x9004001b, (g_pvRegsKM + 0x24));
 	mfg_writel(0x8004001b, (g_pvRegsKM + 0x24));
 
 	if (gpu_debug_enable) {
 		PVR_DPF((PVR_DBG_ERROR, "HWAPM: *g_pvRegsKM+0x%x = 0x%x",
 		(g_pvRegsKM + 0x504), mfg_readl(g_pvRegsKM + 0x504)));
-
 		PVR_DPF((PVR_DBG_ERROR, "HWAPM: *g_pvRegsKM+0x%x = 0x%x",
 		(g_pvRegsKM + 0x508), mfg_readl(g_pvRegsKM + 0x508)));
-
 		PVR_DPF((PVR_DBG_ERROR, "HWAPM: *g_pvRegsKM+0x%x = 0x%x",
 		(g_pvRegsKM + 0x50c), mfg_readl(g_pvRegsKM + 0x50c)));
-
 		PVR_DPF((PVR_DBG_ERROR, "HWAPM: *g_pvRegsKM+0x%x = 0x%x",
 		(g_pvRegsKM + 0x510), mfg_readl(g_pvRegsKM + 0x510)));
-
 		PVR_DPF((PVR_DBG_ERROR, "HWAPM: *g_pvRegsKM+0x%x = 0x%x",
 		(g_pvRegsKM + 0x514), mfg_readl(g_pvRegsKM + 0x514)));
-
 		PVR_DPF((PVR_DBG_ERROR, "HWAPM: *g_pvRegsKM+0x%x = 0x%x",
 		(g_pvRegsKM + 0x518), mfg_readl(g_pvRegsKM + 0x518)));
-
 		PVR_DPF((PVR_DBG_ERROR, "HWAPM: *g_pvRegsKM+0x%x = 0x%x",
 		(g_pvRegsKM + 0x51c), mfg_readl(g_pvRegsKM + 0x51c)));
-
 		PVR_DPF((PVR_DBG_ERROR, "HWAPM: *g_pvRegsKM+0x%x = 0x%x",
 		(g_pvRegsKM + 0x520), mfg_readl(g_pvRegsKM + 0x520)));
-
 		PVR_DPF((PVR_DBG_ERROR, "HWAPM: *g_pvRegsKM+0x%x = 0x%x",
 		(g_pvRegsKM + 0x524), mfg_readl(g_pvRegsKM + 0x524)));
-
 		PVR_DPF((PVR_DBG_ERROR, "HWAPM: *g_pvRegsKM+0x%x = 0x%x",
 		(g_pvRegsKM + 0x528), mfg_readl(g_pvRegsKM + 0x528)));
-
 		PVR_DPF((PVR_DBG_ERROR, "LV1 *g_pvRegsKM = 0x%x",
 		mfg_readl(g_pvRegsKM+0x01c)));
 	}
-
 	return PVRSRV_OK;
 }
 
@@ -395,11 +335,10 @@ static IMG_BOOL MTKDoGpuDVFS(IMG_UINT32 ui32NewFreqID, IMG_BOOL bIdleDevice)
 		ui32NewFreqID = g_cust_upbound_freq_id;
 
 	/* thermal power limit */
-	if (ui32NewFreqID < mt_gpufreq_get_thermal_limit_index())
-		ui32NewFreqID = mt_gpufreq_get_thermal_limit_index();
-
+	if (ui32NewFreqID < gpufreq_get_cur_oppidx(TARGET_DEFAULT))
+		ui32NewFreqID = gpufreq_get_cur_oppidx(TARGET_DEFAULT);
 	/* no change */
-	if (ui32NewFreqID == mt_gpufreq_get_cur_freq_index())
+	if (ui32NewFreqID == gpufreq_get_cur_oppidx(TARGET_DEFAULT))
 		return IMG_FALSE;
 
 	ui32RGXDevIdx = MTKGetRGXDevIdx();
@@ -410,32 +349,30 @@ static IMG_BOOL MTKDoGpuDVFS(IMG_UINT32 ui32NewFreqID, IMG_BOOL bIdleDevice)
 			bIdleDevice, (void *)NULL);
 	if ((eResult == PVRSRV_OK) || (eResult == PVRSRV_ERROR_RETRY)) {
 		PVRSRVGetDevicePowerState(ui32RGXDevIdx, &ePowerState);
-		if (ePowerState != PVRSRV_SYS_POWER_STATE_ON)
+		if (ePowerState != PVRSRV_DEV_POWER_STATE_ON)
 			MTKEnableMfgClock(IMG_FALSE);
 
-		mt_gpufreq_target(ui32NewFreqID);
-		ui32CurFreqID = mt_gpufreq_get_cur_freq_index();
-		ui32GPUFreq = mt_gpufreq_get_frequency_by_level(ui32CurFreqID);
+		//gpufreq_fix_target_oppidx(TARGET_DEFAULT, ui32NewFreqID);
+		//mt_gpufreq_target(ui32NewFreqID);
+		//ui32CurFreqID = __gpufreq_get_cur_idx_gpu();
+		gpufreq_commit(TARGET_DEFAULT, ui32NewFreqID);
+		ui32GPUFreq = gpufreq_get_freq_by_idx(TARGET_DEFAULT, ui32NewFreqID);
 		gpu_freq = ui32GPUFreq;
 
 		MTKWriteBackFreqToRGX(ui32RGXDevIdx, ui32GPUFreq);
-
 #ifdef MTK_DEBUG
 	if (gpu_debug_enable)
 		pr_debug("PVR_K: 3DFreq=%d, Volt=%d\n",
-		ui32GPUFreq, mt_gpufreq_get_cur_volt());
+		ui32GPUFreq, gpufreq_get_cur_volt(TARGET_GPU));
 #endif
 
 		if (ePowerState != PVRSRV_SYS_POWER_STATE_ON)
 			MTKDisableMfgClock(IMG_TRUE);
-
 		if (eResult == PVRSRV_OK)
 			PVRSRVDevicePostClockSpeedChange(ui32RGXDevIdx,
 			bIdleDevice, (void *)NULL);
-
 		return IMG_TRUE;
 	}
-
 	return IMG_FALSE;
 }
 
@@ -456,18 +393,15 @@ static void MTKCommitFreqIdx(unsigned long ui32NewFreqID,
 			PVRSRVGetDevicePowerState(psDevNode, &ePowerState);
 
 			if (ePowerState == PVRSRV_SYS_POWER_STATE_ON) {
-				mt_gpufreq_target(ui32NewFreqID);
+				gpufreq_commit(TARGET_DEFAULT, ui32NewFreqID);
 				g_bUnsync = IMG_FALSE;
 			} else {
 				g_ui32_unsync_freq_id = ui32NewFreqID;
 				g_bUnsync = IMG_TRUE;
 			}
-
-			ui32CurFreqID = mt_gpufreq_get_cur_freq_index();
-
+			ui32CurFreqID = gpufreq_get_cur_oppidx(TARGET_DEFAULT);
 			ui32GPUFreq =
-			mt_gpufreq_get_frequency_by_level(ui32CurFreqID);
-
+			mt_gpufreq_get_frequency_by_level(TARGET_DEFAULT, ui32CurFreqID);
 			gpu_freq = ui32GPUFreq;
 
 			MTKWriteBackFreqToRGX(psDevNode, ui32GPUFreq);
@@ -475,7 +409,7 @@ static void MTKCommitFreqIdx(unsigned long ui32NewFreqID,
 	#ifdef MTK_DEBUG
 		if (gpu_debug_enable)
 			pr_debug("PVR_K: 3DFreq=%d, Volt=%d\n",
-			ui32GPUFreq, mt_gpufreq_get_cur_volt());
+			ui32GPUFreq, gpufreq_get_cur_volt(TARGET_GPU));
 	#endif
 
 			if (eResult == PVRSRV_OK)
@@ -498,7 +432,7 @@ static void MTKCommitFreqIdx(unsigned long ui32NewFreqID,
 
 static unsigned int MTKCommitFreqForPVR(unsigned long ui32NewFreq)
 {
-	int i32MaxLevel = (int)(mt_gpufreq_get_dvfs_table_num()-1);
+	int i32MaxLevel = (int)(gpufreq_get_opp_num(TARGET_DEFAULT)-1);
 	unsigned int ui32NewFreqID = 0;
 	unsigned long gpu_freq;
 	int i;
@@ -510,8 +444,7 @@ static unsigned int MTKCommitFreqForPVR(unsigned long ui32NewFreq)
 	ui32NewFreq /= 1000; /* shrink to KHz */
 	ui32NewFreqID = i32MaxLevel;
 	for (i = 0; i <= i32MaxLevel; i++) {
-		gpu_freq = mt_gpufreq_get_freq_by_idx(i);
-
+		gpu_freq = gpufreq_get_freq_by_idx(TARGET_DEFAULT, i);
 		if (ui32NewFreq > gpu_freq) {
 			if (i == 0)
 				ui32NewFreqID = 0;
@@ -520,13 +453,11 @@ static unsigned int MTKCommitFreqForPVR(unsigned long ui32NewFreq)
 			break;
 		}
 	}
-
 	if (ui32NewFreqID != 0)
 		ui32NewFreqID -= promoted;
 
 	MTKCommitFreqIdx(ui32NewFreqID, 0x7788, NULL);
-
-	gpu_freq = mt_gpufreq_get_freq_by_idx(ui32NewFreqID);
+	gpu_freq = gpufreq_get_freq_by_idx(TARGET_DEFAULT, ui32NewFreqID);
 	return gpu_freq * 1000; /* scale up to Hz */
 }
 
@@ -535,20 +466,16 @@ static void MTKFreqInputBoostCB(unsigned int ui32BoostFreqID)
 	if (g_iSkipCount > 0)
 		return;
 
-
 	if (boost_gpu_enable == 0)
 		return;
 
 	OSLockAcquire(ghDVFSLock);
-
-	if (ui32BoostFreqID < mt_gpufreq_get_cur_freq_index()) {
+	if (ui32BoostFreqID < gpufreq_get_cur_oppidx(TARGET_DEFAULT)) {
 		if (MTKDoGpuDVFS(ui32BoostFreqID,
 			gpu_dvfs_cb_force_idle == 0 ? IMG_FALSE : IMG_TRUE))
 			g_sys_dvfs_time_ms = OSClockms();
 	}
-
 	OSLockRelease(ghDVFSLock);
-
 }
 
 static void MTKFreqPowerLimitCB(unsigned int ui32LimitFreqID)
@@ -557,13 +484,11 @@ static void MTKFreqPowerLimitCB(unsigned int ui32LimitFreqID)
 		return;
 
 	OSLockAcquire(ghDVFSLock);
-
-	if (ui32LimitFreqID > mt_gpufreq_get_cur_freq_index()) {
+	if (ui32LimitFreqID > gpufreq_get_cur_oppidx(TARGET_DEFAULT)) {
 		if (MTKDoGpuDVFS(ui32LimitFreqID,
 			gpu_dvfs_cb_force_idle == 0 ? IMG_FALSE : IMG_TRUE))
 			g_sys_dvfs_time_ms = OSClockms();
 	}
-
 	OSLockRelease(ghDVFSLock);
 }
 #endif /* ifdef MTK_GPU_DVFS */
@@ -576,15 +501,12 @@ static void MTKStartPowerIndex(void)
 
 	if (!g_pvRegsBaseKM) {
 		psDevNode = MTKGetRGXDevNode();
-
 		if (psDevNode) {
 			psDevInfo = psDevNode->pvDevice;
-
 			if (psDevInfo)
 				g_pvRegsBaseKM = psDevInfo->pvRegsBaseKM;
 		}
 	}
-
 	if (g_pvRegsBaseKM)
 		DRV_WriteReg32(g_pvRegsBaseKM + (uintptr_t)0x6320, 0x1);
 }
@@ -624,7 +546,6 @@ static IMG_UINT32 MTKCalPowerIndex(void)
 
 	/* writes 1 to GPIO_INPUT_REQ, bit[0] */
 	DRV_WriteReg32(pvGPIO_REG, DRV_Reg32(pvGPIO_REG) | 0x1);
-
 	/* wait for 1 in GPIO_OUTPUT_REQ, bit[16] */
 	bTimeout = IMG_TRUE;
 	u32Deadline = OSClockus() + MTK_WAIT_FW_RESPONSE_TIMEOUT_US;
@@ -669,22 +590,18 @@ static IMG_UINT32 MTKCalPowerIndex(void)
 		PVRSRVPowerUnlock();
 		return 0;
 	}
-
 	MTKReStartPowerIndex();
-
 	PVRSRVPowerUnlock();
-
 	return (ui32State == 1) ? ui32Result : 0;
 }
 #endif
 
 #ifdef MTK_GPU_DVFS
 static void MTKCalGpuLoading(unsigned int *pui32Loading,
-	unsigned int *pui32Block, unsigned int *pui32Idle)
+	unsigned int *pui32Block, unsigned int *pui32Idle, void *Util_Ex)
 {
 	PVRSRV_DEVICE_NODE *psDevNode;
 	PVRSRV_RGXDEV_INFO *psDevInfo;
-
 	psDevNode = MTKGetRGXDevNode();
 	if (!psDevNode) {
 		PVR_DPF((PVR_DBG_ERROR, "psDevNode not found"));
@@ -692,16 +609,13 @@ static void MTKCalGpuLoading(unsigned int *pui32Loading,
 	}
 
 	psDevInfo = psDevNode->pvDevice;
-
 	if (psDevInfo && psDevInfo->pfnGetGpuUtilStats) {
 		RGXFWIF_GPU_UTIL_STATS sGpuUtilStats = {0};
 
 		if (g_RGXutilUser == NULL)
 			return;
-
 		psDevInfo->pfnGetGpuUtilStats(psDevInfo->psDeviceNode,
 		g_RGXutilUser, &sGpuUtilStats);
-
 		if (sGpuUtilStats.bValid) {
 /*
  *			PVR_DPF((PVR_DBG_ERROR, "Loading: A(%d), I(%d), B(%d)",
@@ -742,8 +656,8 @@ static void MTKCalGpuLoading(unsigned int *pui32Loading,
 static IMG_BOOL MTKGpuDVFSPolicy(IMG_UINT32 ui32GPULoading,
 				unsigned int *pui32NewFreqID)
 {
-	int i32MaxLevel = (int)(mt_gpufreq_get_dvfs_table_num() - 1);
-	int i32CurFreqID = (int)mt_gpufreq_get_cur_freq_index();
+	int i32MaxLevel = (int)(gpufreq_get_opp_num(TARGET_DEFAULT));
+	int i32CurFreqID = (int)gpufreq_get_cur_oppidx(TARGET_DEFAULT);
 	int i32NewFreqID = i32CurFreqID;
 
 	if (ui32GPULoading >= 99)
@@ -773,7 +687,6 @@ static IMG_BOOL MTKGpuDVFSPolicy(IMG_UINT32 ui32GPULoading,
 		i32NewFreqID = 0;
 
 	if (i32NewFreqID != i32CurFreqID) {
-
 		*pui32NewFreqID = (unsigned int)i32NewFreqID;
 		return IMG_TRUE;
 	}
@@ -783,8 +696,8 @@ static IMG_BOOL MTKGpuDVFSPolicy(IMG_UINT32 ui32GPULoading,
 
 static void MTKDVFSTimerFuncCB(void *pvData)
 {
-	int i32MaxLevel = (int)(mt_gpufreq_get_dvfs_table_num() - 1);
-	int i32CurFreqID = (int)mt_gpufreq_get_cur_freq_index();
+	int i32MaxLevel = (int)(gpufreq_get_opp_num(TARGET_DEFAULT));
+	int i32CurFreqID = (int)gpufreq_get_cur_oppidx(TARGET_DEFAULT);
 	static IMG_UINT32 tmp_sys_dvfs_time_ms;
 
 	if (gpu_debug_enable)
@@ -813,7 +726,7 @@ static void MTKDVFSTimerFuncCB(void *pvData)
 #else
 		gpu_power = 0;
 #endif
-		MTKCalGpuLoading(&gpu_loading, &gpu_block, &gpu_idle);
+		MTKCalGpuLoading(&gpu_loading, &gpu_block, &gpu_idle, NULL);
 		OSLockAcquire(ghDVFSLock);
 
 		tmp_sys_dvfs_time_ms = OSClockms() - g_sys_dvfs_time_ms;
@@ -829,9 +742,7 @@ static void MTKDVFSTimerFuncCB(void *pvData)
 		if (MTKGpuDVFSPolicy(gpu_loading, &ui32NewFreqID))
 			MTKDoGpuDVFS(ui32NewFreqID,
 			gpu_dvfs_force_idle == 0 ? IMG_FALSE : IMG_TRUE);
-
 		gpu_pre_loading = gpu_loading;
-
 UNLOCK_RET:
 		OSLockRelease(ghDVFSLock);
 	}
@@ -863,13 +774,11 @@ PVRSRV_ERROR MTKSysPrePowerState(IMG_HANDLE hSysData,
 		if (g_bDeviceInit) {
 #endif
 			g_bExit = IMG_TRUE;
-
 #ifdef MTK_CAL_POWER_INDEX
 			MTKStopPowerIndex();
 #endif
 		} else
 			g_bDeviceInit = MTKCheckDeviceInit();
-
 #if defined(MTK_USE_HW_APM)
 		MTKDeInitHWAPM();
 #endif
@@ -911,16 +820,13 @@ PVRSRV_ERROR MTKSysPostPowerState(IMG_HANDLE hSysData,
 			} else
 				g_bDeviceInit = MTKCheckDeviceInit();
 
-
 			if (g_bUnsync == IMG_TRUE) {
 #ifdef MTK_GPU_DVFS
-				mt_gpufreq_target(g_ui32_unsync_freq_id);
+				gpufreq_commit(TARGET_DEFAULT, g_ui32_unsync_freq_id);
 #endif
 				g_bUnsync = IMG_FALSE;
 			}
-
 		}
-
 	return PVRSRV_OK;
 }
 
@@ -928,7 +834,6 @@ PVRSRV_ERROR MTKSystemPrePowerState(PVRSRV_SYS_POWER_STATE eNewPowerState)
 {
 	if (eNewPowerState == PVRSRV_SYS_POWER_STATE_OFF)
 		;
-
 	return PVRSRV_OK;
 }
 
@@ -936,7 +841,6 @@ PVRSRV_ERROR MTKSystemPostPowerState(PVRSRV_SYS_POWER_STATE eNewPowerState)
 {
 	if (eNewPowerState == PVRSRV_SYS_POWER_STATE_ON)
 		;
-
 	return PVRSRV_OK;
 }
 
@@ -952,13 +856,10 @@ static void MTKBoostGpuFreq(void)
 static void MTKSetBottomGPUFreq(unsigned int ui32FreqLevel)
 {
 	unsigned int ui32MaxLevel;
-
 	if (gpu_debug_enable)
 		PVR_DPF((PVR_DBG_ERROR,
 		"%s: freq = %d", __func__, ui32FreqLevel));
-
-	ui32MaxLevel = mt_gpufreq_get_dvfs_table_num() - 1;
-
+	ui32MaxLevel = gpufreq_get_opp_num(TARGET_DEFAULT);
 	if (ui32MaxLevel < ui32FreqLevel)
 		ui32FreqLevel = ui32MaxLevel;
 
@@ -969,9 +870,8 @@ static void MTKSetBottomGPUFreq(unsigned int ui32FreqLevel)
 	 */
 
 	g_bottom_freq_id = ui32MaxLevel - ui32FreqLevel;
-	gpu_bottom_freq = mt_gpufreq_get_frequency_by_level(g_bottom_freq_id);
-
-	if (g_bottom_freq_id < mt_gpufreq_get_cur_freq_index())
+	gpu_bottom_freq = mt_gpufreq_get_frequency_by_level(TARGET_DEFAULT, g_bottom_freq_id);
+	if (g_bottom_freq_id < gpufreq_get_cur_oppidx(TARGET_DEFAULT))
 		MTKDoGpuDVFS(g_bottom_freq_id,
 		gpu_dvfs_cb_force_idle == 0 ? IMG_FALSE : IMG_TRUE);
 
@@ -981,20 +881,16 @@ static void MTKSetBottomGPUFreq(unsigned int ui32FreqLevel)
 
 static unsigned int MTKCustomGetGpuFreqLevelCount(void)
 {
-	return mt_gpufreq_get_dvfs_table_num();
+	return gpufreq_get_cur_oppidx(TARGET_DEFAULT);
 }
 
 static void MTKCustomBoostGpuFreq(unsigned int ui32FreqLevel)
 {
 	unsigned int ui32MaxLevel;
-
 	if (gpu_debug_enable)
 		PVR_DPF((PVR_DBG_ERROR,
 		"%s: freq = %d", __func__, ui32FreqLevel));
-
-
-	ui32MaxLevel = mt_gpufreq_get_dvfs_table_num() - 1;
-
+	ui32MaxLevel = gpufreq_get_opp_num(TARGET_DEFAULT);
 	if (ui32MaxLevel < ui32FreqLevel)
 		ui32FreqLevel = ui32MaxLevel;
 
@@ -1003,13 +899,10 @@ static void MTKCustomBoostGpuFreq(unsigned int ui32FreqLevel)
 	/* 0 => The highest frequency
 	 * table_num - 1 => The lowest frequency
 	 */
-
 	g_cust_boost_freq_id = ui32MaxLevel - ui32FreqLevel;
-
 	gpu_cust_boost_freq
-	= mt_gpufreq_get_frequency_by_level(g_cust_boost_freq_id);
-
-	if (g_cust_boost_freq_id < mt_gpufreq_get_cur_freq_index())
+	= mt_gpufreq_get_frequency_by_level(TARGET_DEFAULT, g_cust_boost_freq_id);
+	if (g_cust_boost_freq_id < gpufreq_get_cur_oppidx(TARGET_DEFAULT))
 		MTKDoGpuDVFS(g_cust_boost_freq_id,
 		gpu_dvfs_cb_force_idle == 0 ? IMG_FALSE : IMG_TRUE);
 
@@ -1023,9 +916,7 @@ static void MTKCustomUpBoundGpuFreq(unsigned int ui32FreqLevel)
 	if (gpu_debug_enable)
 		PVR_DPF((PVR_DBG_ERROR,
 		"%s: freq = %d", __func__, ui32FreqLevel));
-
-	ui32MaxLevel = mt_gpufreq_get_dvfs_table_num() - 1;
-
+	ui32MaxLevel = gpufreq_get_opp_num(TARGET_DEFAULT);
 	if (ui32MaxLevel < ui32FreqLevel)
 		ui32FreqLevel = ui32MaxLevel;
 
@@ -1037,9 +928,8 @@ static void MTKCustomUpBoundGpuFreq(unsigned int ui32FreqLevel)
 
 	g_cust_upbound_freq_id = ui32MaxLevel - ui32FreqLevel;
 	gpu_cust_upbound_freq
-	= mt_gpufreq_get_frequency_by_level(g_cust_upbound_freq_id);
-
-	if (g_cust_upbound_freq_id > mt_gpufreq_get_cur_freq_index())
+	= mt_gpufreq_get_frequency_by_level(TARGET_DEFAULT, g_cust_upbound_freq_id);
+	if (g_cust_upbound_freq_id > gpufreq_get_cur_oppidx(TARGET_DEFAULT))
 		MTKDoGpuDVFS(g_cust_upbound_freq_id,
 			gpu_dvfs_cb_force_idle == 0 ? IMG_FALSE : IMG_TRUE);
 
@@ -1048,15 +938,13 @@ static void MTKCustomUpBoundGpuFreq(unsigned int ui32FreqLevel)
 
 static unsigned int MTKGetCustomBoostGpuFreq(void)
 {
-	unsigned int ui32MaxLevel = mt_gpufreq_get_dvfs_table_num() - 1;
-
+	unsigned int ui32MaxLevel = gpufreq_get_opp_num(TARGET_DEFAULT);
 	return ui32MaxLevel - g_cust_boost_freq_id;
 }
 
 static unsigned int MTKGetCustomUpBoundGpuFreq(void)
 {
-	unsigned int ui32MaxLevel = mt_gpufreq_get_dvfs_table_num() - 1;
-
+	unsigned int ui32MaxLevel = gpufreq_get_opp_num(TARGET_DEFAULT);
 	return ui32MaxLevel - g_cust_upbound_freq_id;
 }
 
@@ -1085,7 +973,7 @@ static IMG_UINT32 MTKGetPowerIndex(void)
 
 #ifdef SUPPORT_PDVFS
 #include "rgxpdvfs.h"
-#define  mt_gpufreq_get_freq_by_idx mt_gpufreq_get_frequency_by_level
+#define  gpufreq_get_freq_by_idx mt_gpufreq_get_frequency_by_level
 static IMG_OPP *gpasOPPTable;
 
 static int MTKMFGOppUpdate(int ui32ThrottlePoint)
@@ -1103,16 +991,15 @@ static int MTKMFGOppUpdate(int ui32ThrottlePoint)
 	psDevNode = MTKGetRGXDevNode();
 
 	if (bNotReady) {
-		ui32OPPTableSize = mt_gpufreq_get_dvfs_table_num();
+		ui32OPPTableSize = gpufreq_get_cur_oppidx(TARGET_DEFAULT);
 		gpasOPPTable
 		= (IMG_OPP *)OSAllocZMem(sizeof(IMG_OPP) * ui32OPPTableSize);
 
 		for (i = 0; i < ui32OPPTableSize; i++) {
 			gpasOPPTable[i].ui32Volt
-			= mt_gpufreq_get_volt_by_idx(i);
-
+			= __gpufreq_get_vgpu_by_idx(i);
 			gpasOPPTable[i].ui32Freq
-			= mt_gpufreq_get_freq_by_idx(i) * 1000;
+			= gpufreq_get_freq_by_idx(TARGET_DEFAULT, i) * 1000;
 		}
 
 		if (psDevNode) {
@@ -1142,7 +1029,7 @@ static int MTKMFGOppUpdate(int ui32ThrottlePoint)
 
 static void MTKFakeGpuLoading(unsigned int *pui32Loading,
 			      unsigned int *pui32Block,
-			      unsigned int *pui32Idle)
+			      unsigned int *pui32Idle, void *Util_Ex)
 {
 	*pui32Loading = 0;
 	*pui32Block = 0;
@@ -1210,41 +1097,25 @@ PVRSRV_ERROR MTKMFGSystemInit(void)
 	boost_gpu_enable = 1;
 
 	g_sys_dvfs_time_ms = 0;
-
-	g_bottom_freq_id = mt_gpufreq_get_dvfs_table_num() - 1;
-	gpu_bottom_freq = mt_gpufreq_get_frequency_by_level(g_bottom_freq_id);
-
-	g_cust_boost_freq_id = mt_gpufreq_get_dvfs_table_num() - 1;
-
+	g_bottom_freq_id = gpufreq_get_opp_num(TARGET_DEFAULT);
+	gpu_bottom_freq = mt_gpufreq_get_frequency_by_level(TARGET_DEFAULT, g_bottom_freq_id);
+	g_cust_boost_freq_id = gpufreq_get_opp_num(TARGET_DEFAULT);
 	gpu_cust_boost_freq =
-	mt_gpufreq_get_frequency_by_level(g_cust_boost_freq_id);
-
+	mt_gpufreq_get_frequency_by_level(TARGET_DEFAULT, g_cust_boost_freq_id);
 	g_cust_upbound_freq_id = 0;
-
 	gpu_cust_upbound_freq =
-	mt_gpufreq_get_frequency_by_level(g_cust_upbound_freq_id);
-
+	mt_gpufreq_get_frequency_by_level(TARGET_DEFAULT, g_cust_upbound_freq_id);
 	gpu_debug_enable = 0;
-
 	mt_gpufreq_input_boost_notify_registerCB(MTKFreqInputBoostCB);
 	mt_gpufreq_power_limit_notify_registerCB(MTKFreqPowerLimitCB);
-
 	mtk_boost_gpu_freq_fp = MTKBoostGpuFreq;
-
 	mtk_set_bottom_gpu_freq_fp = MTKSetBottomGPUFreq;
-
 	mtk_custom_get_gpu_freq_level_count_fp = MTKCustomGetGpuFreqLevelCount;
-
 	mtk_custom_boost_gpu_freq_fp = MTKCustomBoostGpuFreq;
-
 	mtk_custom_upbound_gpu_freq_fp = MTKCustomUpBoundGpuFreq;
-
 	mtk_get_custom_boost_gpu_freq_fp = MTKGetCustomBoostGpuFreq;
-
 	mtk_get_custom_upbound_gpu_freq_fp = MTKGetCustomUpBoundGpuFreq;
-
 	mtk_get_gpu_power_loading_fp = MTKGetPowerIndex;
-
 	mtk_get_gpu_loading_fp = MTKGetGpuLoading;
 	mtk_get_gpu_block_fp = MTKGetGpuBlock;
 	mtk_get_gpu_idle_fp = MTKGetGpuIdle;
@@ -1252,17 +1123,14 @@ PVRSRV_ERROR MTKMFGSystemInit(void)
 #ifdef SUPPORT_PDVFS
 	/* ged_dvfs_vsync_trigger_fp = MTKMFGOppUpdate; */
 	/* turn-off GED loading based DVFS */
-	ged_dvfs_cal_gpu_utilization_fp = MTKFakeGpuLoading;
+	ged_dvfs_cal_gpu_utilization_ex_fp = MTKFakeGpuLoading;
 	/* mt_gpufreq_power_limit_notify_registerCB( ); */
 #else
-	ged_dvfs_cal_gpu_utilization_fp = MTKCalGpuLoading;
+	ged_dvfs_cal_gpu_utilization_ex_fp = MTKCalGpuLoading;
 	ged_dvfs_gpu_freq_commit_fp = MTKCommitFreqIdx;
 #endif
-
 #endif
-
 #endif /* ifdef MTK_GPU_DVFS */
-
 
 #ifdef CONFIG_MTK_HIBERNATION
 	register_swsusp_restore_noirq_func(ID_M_GPU,
@@ -1272,30 +1140,23 @@ PVRSRV_ERROR MTKMFGSystemInit(void)
 #if defined(MTK_USE_HW_APM)
 	if (!g_pvRegsKM) {
 		PVRSRV_DEVICE_NODE *psDevNode = MTKGetRGXDevNode();
-
 		if (psDevNode) {
 			PVRSRV_DEVICE_CONFIG *psDevConfig
 				= psDevNode->psDevConfig;
-
 			if (psDevConfig && (!g_pvRegsKM)) {
 				gsRegsPBase = psDevConfig->sRegsCpuPBase;
 				gsRegsPBase.uiAddr += 0xffe000;
-
 				g_pvRegsKM =
 				OSMapPhysToLin(gsRegsPBase, 0x1000, 0);
-
 				PVR_DPF((PVR_DBG_ERROR,
 				"g_pvRegsKM = 0x%p", g_pvRegsKM));
 			}
 		}
 	}
 #endif
-
 	return PVRSRV_OK;
-
 ERROR:
 	MTKMFGSystemDeInit();
-
 	return PVRSRV_ERROR_INIT_FAILURE;
 }
 
@@ -1305,13 +1166,10 @@ void MTKMFGSystemDeInit(void)
 	if (gpasOPPTable)
 		OSFreeMem(gpasOPPTable);
 #endif
-
 #ifdef CONFIG_MTK_HIBERNATION
 	unregister_swsusp_restore_noirq_func(ID_M_GPU);
 #endif
-
 	g_bExit = IMG_TRUE;
-
 #ifdef MTK_GPU_DVFS
 #ifndef ENABLE_COMMON_DVFS
 	if (g_hDVFSTimer) {
@@ -1319,12 +1177,10 @@ void MTKMFGSystemDeInit(void)
 		OSRemoveTimer(g_hDVFSTimer);
 		g_hDVFSTimer = IMG_NULL;
 	}
-
 	if (ghDVFSLock) {
 		OSLockDestroy(ghDVFSLock);
 		ghDVFSLock = NULL;
 	}
-
 	if (ghDVFSTimerLock) {
 		OSLockDestroy(ghDVFSTimerLock);
 		ghDVFSTimerLock = NULL;
@@ -1344,7 +1200,6 @@ void MTKMFGSystemDeInit(void)
 #endif
 }
 
-
 int MTKRGXDeviceInit(PVRSRV_DEVICE_CONFIG *psDevConfig)
 {
 #if !defined(CONFIG_MTK_ENABLE_GMO)
@@ -1353,12 +1208,6 @@ int MTKRGXDeviceInit(PVRSRV_DEVICE_CONFIG *psDevConfig)
 #else
 	_mtk_ged_log = 0;
 #endif /* CONFIG_MTK_ENABLE_GMO */
-
-#ifdef MTK_GPU_DVFS
-	/* Only Enable buck to get cg & mtcmos */
-	mt_gpufreq_voltage_enable_set(BUCK_ON);
-#endif
-
 #ifndef MTK_BRINGUP
 	/* Enable CG & mtcmos */
 	MTKEnableMfgClock(IMG_TRUE);
@@ -1414,7 +1263,6 @@ static int __init mtk_mfg_async_init(void)
 	return 0;
 }
 
-
 #if defined(MODULE)
 int mtk_mfg_2d_init(void)
 #else
@@ -1423,7 +1271,6 @@ static int __init mtk_mfg_2d_init(void)
 {
 	return 0;
 }
-
 
 #ifndef ENABLE_COMMON_DVFS
 module_param(gpu_loading, uint, 0644);
@@ -1441,7 +1288,6 @@ module_param(gpu_freq, uint, 0644);
 
 module_param(gpu_power, uint, 0644);
 module_param(gpu_debug_enable, uint, 0644);
-
 
 #ifdef CONFIG_MTK_SEGMENT_TEST
 module_param(efuse_mfg_enable, uint, 0644);

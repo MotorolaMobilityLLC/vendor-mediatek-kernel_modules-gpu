@@ -9,7 +9,14 @@
 #include "servicesext.h"
 #include "rgxdevice.h"
 #include "ged_dvfs.h"
-
+#include "ged_global.h"
+/**************************************************
+ * Platform Config
+ **************************************************/
+#define RGX_HW_CORE_CLOCK_SPEED             (460000000)
+#define SYS_RGX_OF_COMPATIBLE               "mediatek,clark"
+#define SYS_RGX_ACTIVE_POWER_LATENCY_MS     (3)
+/**************************************************/
 /* Control SW APM is enabled or not  */
 #ifndef MTK_BRINGUP
 #define MTK_PM_SUPPORT 1
@@ -56,13 +63,10 @@ extern unsigned int mfgsys_cg_check(void);
 extern void ged_log_trace_counter(char *name, int count);
 
 /* from gpu/ged/src/ged_dvfs.c */
-extern void (*ged_dvfs_cal_gpu_utilization_fp)(unsigned int *pui32Loading,
-					unsigned int *pui32Block,
-					unsigned int *pui32Idle);
+extern void (*ged_dvfs_cal_gpu_utilization_ex_fp)(unsigned int *pui32Loading,
+	unsigned int *pui32Block, unsigned int *pui32Idle, void *Util_Ex);
 extern void (*ged_dvfs_gpu_freq_commit_fp)(unsigned long ui32NewFreqID,
-					GED_DVFS_COMMIT_TYPE eCommitType,
-					int *pbCommited);
-
+	GED_DVFS_COMMIT_TYPE eCommitType, int *pbCommited);
 #ifdef CONFIG_MTK_HIBERNATION
 extern void mt_irq_set_sens(unsigned int irq, unsigned int sens);
 extern void mt_irq_set_polarity(unsigned int irq, unsigned int polarity);
