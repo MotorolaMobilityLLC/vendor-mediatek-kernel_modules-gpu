@@ -74,7 +74,6 @@ pvrsrvkm-y += \
 	generated/$(PVR_ARCH)/di_bridge/server_di_bridge.o \
 	services/system/$(PVR_ARCH)/rgx_mtk/ion_support.o \
 	services/system/$(PVR_ARCH)/rgx_mtk/sysconfig.o \
-	services/system/$(PVR_ARCH)/rgx_mtk/$(MTK_PLATFORM)/mtk_mfgsys.o \
 	services/system/$(PVR_ARCH)/rgx_mtk/mtk_pp.o \
 	services/system/$(PVR_ARCH)/common/vmm_type_stub.o \
 	services/system/$(PVR_ARCH)/common/env/linux/interrupt_support.o \
@@ -175,6 +174,16 @@ pvrsrvkm-y += \
 	services/shared/common/mem_utils.o \
 	services/shared/common/pvrsrv_error.o
 
+ifeq ($(MTK_PLATFORM),mt6761)
+ifneq ($(filter $(CONFIG_MTK_GPUFREQ_V2),y m),)
+pvrsrvkm-y += \
+	services/system/$(PVR_ARCH)/rgx_mtk/mt6761_v2/mtk_mfgsys.o
+endif
+else
+pvrsrvkm-y += \
+	services/system/$(PVR_ARCH)/rgx_mtk/$(MTK_PLATFORM)/mtk_mfgsys.o
+endif
+
 ifeq ($(PVR_ARCH),volcanic)
 	pvrsrvkm-y += \
 		generated/volcanic/rgxray_bridge/server_rgxray_bridge.o \
@@ -256,8 +265,17 @@ ccflags-y += \
 	-I$(RGX_TOP)/services/shared/include \
 	-I$(RGX_TOP)/services/system/include \
 	-I$(RGX_TOP)/services/system/$(PVR_ARCH)/include \
-	-I$(RGX_TOP)/services/system/$(PVR_ARCH)/rgx_mtk \
+	-I$(RGX_TOP)/services/system/$(PVR_ARCH)/rgx_mtk 
+
+ifeq ($(MTK_PLATFORM),mt6761)
+ifneq ($(filter $(CONFIG_MTK_GPUFREQ_V2),y m),)
+ccflags-y += \
+	-I$(RGX_TOP)/services/system/$(PVR_ARCH)/rgx_mtk/mt6761_v2
+endif
+else
+ccflags-y += \
 	-I$(RGX_TOP)/services/system/$(PVR_ARCH)/rgx_mtk/$(MTK_PLATFORM)
+endif
 
 ccflags-y += \
 	-I$(srctree)/drivers/staging/android/ion \
